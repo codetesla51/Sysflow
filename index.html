@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>System Flow Simulator</title>
+<style>
+  :root {
+    --ink: #201d1d;
+    --ink-soft: #424245;
+    --muted: #646262;
+    --bg: #fdfcfc;
+    --panel-bg: #f8f7f7;
+    --panel-alt: #f1eeee;
+    --border: rgba(15,0,0,0.12);
+    --border-strong: rgba(15,0,0,0.2);
+    --danger: #a13d3d;
+    --active-fill: #201d1d;
+    --active-text: #fdfcfc;
+    --edge-dim: #c9c6c6;
+
+    /* semantic colors for simulation state */
+    --path: #2f6690;      /* active path (in-progress traversal) — calm, desaturated blue */
+    --success: #2f7d55;   /* terminal reached with outcome=success */
+    --failure: #a13d3d;   /* terminal reached with outcome=failure (same hue family as --danger) */
+    --deadend: #b8722c;   /* stuck: no matching edge for current toggle state — amber, distinct from failure */
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    background: var(--bg);
+    margin: 0;
+    padding: clamp(12px, 3vw, 20px);
+    font-family: 'SF Mono', Menlo, Consolas, monospace;
+    color: var(--ink);
+  }
+  .wrap { max-width: 1300px; margin: 0 auto; }
+  h2 { font-weight: 700; font-size: clamp(16px, 4vw, 20px); margin: 0 0 4px; }
+  p.sub {
+    color: var(--muted);
+    font-size: clamp(12px, 2.6vw, 13px);
+    margin: 0 0 clamp(14px, 3vw, 20px);
+    line-height: 1.6;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(280px, 380px) 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    /* diagram feels cramped if it's buried under controls on mobile — show it first */
+    .layout > div:first-child { order: 2; }
+    .layout > div:last-child { order: 1; }
+  }
+
+  .panel {
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    padding: clamp(10px, 2.5vw, 14px);
+    min-width: 0; /* prevents grid children from overflowing on mobile */
+  }
+  .panel + .panel { margin-top: 16px; }
+  .panel h3 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 0 0 10px;
+  }
+
+  textarea {
+    width: 100%;
+    height: clamp(200px, 40vh, 320px);
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.5;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    padding: 10px;
+    resize: vertical;
+  }
+
+  .toggles { margin-top: 0; }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .toggle-row:last-child { border-bottom: none; }
+  .toggle-row label.name {
+    cursor: pointer;
+    word-break: break-word;
+  }
+  select { cursor: pointer; }
+  select {
+    font-family: inherit;
+    font-size: 12.5px;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    padding: 5px 6px;
+    min-height: 32px;
+    flex-shrink: 0;
+  }
+
+  /* touch-friendly switch: 44px hit target, visible pill scales down */
+  .switch {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .switch input {
+    position: absolute;
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    cursor: pointer;
+  }
+  .slider {
+    position: relative;
+    width: 38px;
+    height: 20px;
+    background: #d8d5d5;
+    border-radius: 20px;
+    transition: 0.15s;
+    pointer-events: none;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    width: 14px; height: 14px;
+    left: 3px; top: 3px;
+    background: var(--bg);
+    border-radius: 50%;
+    transition: 0.15s;
+  }
+  input:checked + .slider { background: var(--active-fill); }
+  input:checked + .slider::before { transform: translateX(18px); }
+  input:focus-visible + .slider { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+  .diagram-scroll {
+    width: 100%;
+    border: 1px solid var(--border);
+    background-color: var(--bg);
+    background-image: radial-gradient(circle, rgba(15,0,0,0.07) 1px, transparent 1px);
+    background-size: 18px 18px;
+    padding: 0;
+    height: clamp(360px, 62vh, 640px);
+    position: relative;
+    overflow: hidden;
+  }
+  #cy {
+    width: 100%;
+    height: 100%;
+    touch-action: none; /* let cytoscape own pinch/pan instead of the page scrolling */
+  }
+  .zoom-hint {
+    position: absolute;
+    bottom: 8px;
+    right: 10px;
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(253,252,252,0.85);
+    padding: 3px 7px;
+    border: 1px solid var(--border);
+    pointer-events: none;
+  }
+  @media (max-width: 480px) {
+    .zoom-hint { display: none; } /* not enough room, and touch users find it by trying */
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-top: 10px;
+    font-size: 11.5px;
+    color: var(--ink-soft);
+  }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-swatch {
+    width: 11px; height: 11px;
+    border-radius: 3px;
+    flex-shrink: 0;
+    display: inline-block;
+  }
+
+  .status-row {
+    margin-top: 14px;
+    font-size: clamp(11.5px, 2.8vw, 12.5px);
+    display: flex;
+    gap: clamp(10px, 3vw, 18px);
+    flex-wrap: wrap;
+    color: var(--ink-soft);
+  }
+  .status-row strong { color: var(--ink); }
+  .status-row .danger { color: var(--danger); }
+  .status-row .success-text { color: var(--success); }
+  .status-row .failure-text { color: var(--failure); }
+  .status-row .deadend-text { color: var(--deadend); }
+
+  .warnings { font-size: 12.5px; }
+  .warnings .none { color: var(--muted); }
+  .warn-item {
+    padding: 8px 9px;
+    background: var(--panel-alt);
+    border-left: 3px solid var(--ink);
+    margin-bottom: 6px;
+    line-height: 1.5;
+    word-break: break-word;
+  }
+
+  .about-content { margin-top: 8px; font-size: 12.5px; line-height: 1.6; color: var(--ink-soft); }
+  .about-content p { margin: 0 0 8px; }
+  .about-content p:last-child { margin-bottom: 0; }
+
+  .combo-details { margin-top: 14px; }
+  .combo-summary {
+    cursor: pointer;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+  .combo-body { margin-top: 8px; font-size: 12px; }
+  .combo-table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 4px; }
+  .combo-cell { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; word-break: break-word; }
+  .combo-cost { text-align: right; white-space: nowrap; }
+
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .copy-link-status {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  button {
+    font-family: inherit;
+    font-size: 12px;
+    background: var(--active-fill);
+    color: var(--active-text);
+    border: none;
+    padding: 9px 14px;
+    cursor: pointer;
+    margin-top: 10px;
+    min-height: 38px;
+  }
+  button:hover { opacity: 0.85; }
+  button:active { opacity: 0.7; }
+  @media (max-width: 480px) {
+    button { width: 100%; }
+  }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <h2>[+] System Flow Simulator</h2>
+  <p class="sub">Write the graph as text. Any variable used in a condition becomes a toggle automatically. The diagram highlights whichever path fires for the current toggle state.</p>
+
+  <div class="layout">
+    <div>
+      <div class="panel">
+        <h3>Graph source</h3>
+        <textarea id="src" spellcheck="false" aria-label="Graph definition source"></textarea>
+        <div id="parseError" class="status-row danger" role="alert" aria-live="polite"></div>
+        <div class="btn-row">
+          <button id="reset" type="button">Reset to example</button>
+          <button id="copyLink" type="button">Copy share link</button>
+          <span id="copyLinkStatus" class="copy-link-status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <div class="panel toggles">
+        <h3>Conditions</h3>
+        <div id="togglesList" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel about-panel" id="aboutPanel" style="display:none;">
+        <details id="aboutDetails" open>
+          <summary class="combo-summary" id="aboutSummaryLabel">About this flow</summary>
+          <div id="aboutContent" class="about-content"></div>
+        </details>
+      </div>
+
+      <div class="panel">
+        <h3>Diagram</h3>
+        <div class="diagram-scroll">
+          <div id="cy"></div>
+          <div class="zoom-hint">scroll / pinch to zoom · drag to pan</div>
+        </div>
+        <button id="fitBtn" type="button">Fit to screen</button>
+        <div class="legend">
+          <span class="legend-item"><span class="legend-swatch" style="background:#2f6690"></span>active path</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#2f7d55"></span>success</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#a13d3d"></span>failure</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#b8722c"></span>dead end</span>
+          <span class="legend-item">&rsaquo; action &nbsp; ? decision &nbsp; &#10003;/&#10005; exit</span>
+        </div>
+        <div class="status-row" id="statusRow" aria-live="polite"></div>
+      </div>
+
+      <div class="panel warnings">
+        <h3>Design checks</h3>
+        <div id="warningsList" aria-live="polite"></div>
+        <details class="combo-details" id="comboDetails">
+          <summary class="combo-summary" id="comboSummaryLabel">Cost across toggle combinations</summary>
+          <div class="combo-body" id="comboContent"></div>
+        </details>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+if (window.cytoscapeDagre) cytoscape.use(window.cytoscapeDagre);
+
+const COLOR_PATH = '#2f6690';
+const COLOR_SUCCESS = '#2f7d55';
+const COLOR_FAILURE = '#a13d3d';
+const COLOR_DEADEND = '#b8722c';
+
+const cy = cytoscape({
+  container: document.getElementById('cy'),
+  wheelSensitivity: 0.2,
+  style: [
+    { selector: 'node', style: {
+        'shape': 'round-rectangle',
+        'corner-radius': 3,
+        'background-color': '#fdfcfc',
+        'border-color': '#201d1d',
+        'border-width': 1.25,
+        'border-style': 'solid',
+        'color': '#201d1d',
+        'label': 'data(label)',
+        'text-wrap': 'wrap',
+        'text-max-width': '158px',
+        'font-family': "'SF Mono', Menlo, Consolas, monospace",
+        'font-weight': 500,
+        'font-size': 12.5,
+        'text-valign': 'center',
+        'text-halign': 'center',
+        'padding': '13px',
+        'width': 'label',
+        'height': 'label'
+      }
+    },
+    /* decision nodes get a hexagon rather than the usual flowchart diamond —
+       reads as a junction with several faces (a real branch point) instead
+       of the generic template shape, and wraps label text with less wasted
+       whitespace than a diamond does. */
+    { selector: 'node[type="decision"]', style: {
+        'shape': 'hexagon',
+        'background-color': '#f1eeee',
+        'font-weight': 600,
+        'width': 152,
+        'height': 96
+      }
+    },
+    /* terminal nodes get a dashed outline — visual shorthand for "exit gate".
+       The dash resolves to a solid border once a walk actually reaches it
+       (see node.active below), so dashed vs. solid quietly encodes
+       potential vs. taken. */
+    { selector: 'node[type="terminal"]', style: {
+        'background-color': '#f8f7f7',
+        'border-color': '#646262',
+        'border-style': 'dashed',
+        'color': '#424245'
+      }
+    },
+    /* static tint for terminals with a declared outcome, even when not on the active path */
+    { selector: 'node[type="terminal"][outcome="success"]', style: {
+        'border-color': COLOR_SUCCESS,
+        'border-width': 1.5,
+        'color': COLOR_SUCCESS
+      }
+    },
+    { selector: 'node[type="terminal"][outcome="failure"]', style: {
+        'border-color': COLOR_FAILURE,
+        'border-width': 1.5,
+        'color': COLOR_FAILURE
+      }
+    },
+    /* generic in-progress path highlight */
+    { selector: 'node.active', style: {
+        'background-color': COLOR_PATH,
+        'border-color': COLOR_PATH,
+        'border-style': 'solid',
+        'color': '#fdfcfc'
+      }
+    },
+    /* terminal reached, colored by declared outcome — overrides the generic active color */
+    { selector: 'node.active.success', style: {
+        'background-color': COLOR_SUCCESS,
+        'border-color': COLOR_SUCCESS,
+        'color': '#fdfcfc'
+      }
+    },
+    { selector: 'node.active.failure', style: {
+        'background-color': COLOR_FAILURE,
+        'border-color': COLOR_FAILURE,
+        'color': '#fdfcfc'
+      }
+    },
+    /* dead end: walk stopped because no edge matched current toggle state */
+    { selector: 'node.stuck', style: {
+        'background-color': COLOR_DEADEND,
+        'border-color': COLOR_DEADEND,
+        'border-style': 'solid',
+        'color': '#fdfcfc'
+      }
+    },
+    /* orthogonal "schematic" routing instead of organic bezier curves — reads
+       more like a circuit trace than a generic flowchart connector, and it's
+       a better match for the flat hairline aesthetic than a curved line. */
+    { selector: 'edge', style: {
+        'width': 1.25,
+        'line-color': '#c9c6c6',
+        'target-arrow-color': '#c9c6c6',
+        'target-arrow-shape': 'triangle',
+        'arrow-scale': 0.85,
+        'curve-style': 'taxi',
+        'taxi-direction': 'vertical',
+        'taxi-turn': '50%',
+        'taxi-turn-min-distance': 12,
+        'font-size': 10.5,
+        'label': 'data(label)',
+        'color': '#424245',
+        'text-background-color': '#f8f7f7',
+        'text-background-opacity': 1,
+        'text-background-padding': '3px',
+        'text-border-width': 1,
+        'text-border-color': 'rgba(15,0,0,0.14)',
+        'text-border-opacity': 1,
+        'text-border-style': 'solid'
+      }
+    },
+    /* the active path "flows" — a dashed line whose offset is animated on
+       each frame (see the requestAnimationFrame loop below), the one
+       deliberate motion moment in the whole page, standing in for a request
+       actually moving through the system. Disabled under
+       prefers-reduced-motion, where it just renders as a static dashed line. */
+    { selector: 'edge.active', style: {
+        'width': 3,
+        'line-color': COLOR_PATH,
+        'target-arrow-color': COLOR_PATH,
+        'line-style': 'dashed',
+        'line-dash-pattern': [7, 4]
+      }
+    }
+  ]
+});
+
+document.getElementById('fitBtn').addEventListener('click', () => cy.fit(undefined, 30));
+
+// Signature motion: marching-ants flow along the active path. A single
+// running rAF loop is cheap for a graph this size; it's a no-op whenever
+// there's nothing active, and skipped entirely for reduced-motion users.
+const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (!prefersReducedMotion) {
+  let flowOffset = 0;
+  (function animateFlow() {
+    flowOffset -= 0.5;
+    const activeEdges = cy.edges('.active');
+    if (activeEdges.length > 0) activeEdges.style('line-dash-offset', flowOffset);
+    requestAnimationFrame(animateFlow);
+  })();
+}
+
+const MAX_WALK_STEPS = 100;
+const MAX_COMBOS = 500;
+const VALID_ID_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const STORAGE_KEY = 'flowsim:lastGraph';
+
+// title "text"                one-line heading for the "About this flow" panel (optional, only one allowed)
+// about "text"                one paragraph of explanation — repeat for more paragraphs (optional)
+// node <id> <action|decision|terminal> "label" [attr=value ...]
+// edge <from> -> <to> [: var=value[, var2=value2 ...]]     (no condition = unconditional/default edge)
+//
+// recognized node attributes:
+//   cost=<int>                  added to the running cost estimate when this node fires
+//   outcome=success|failure     terminal nodes only — colors the node once reached
+//   start=true                  marks the entry point of the graph (exactly one node may
+//                                set this; falls back to the first declared node if omitted)
+const EXAMPLE = `# title "text"                one-line heading for the "About this flow" panel (optional, only one allowed)
+# about "text"                one paragraph of explanation — repeat for more paragraphs (optional)
+# node <id> <action|decision|terminal> "label" [attr=value ...]
+# edge <from> -> <to> [: var=value[, var2=value2 ...]]     (no condition = unconditional/default edge)
+#
+# recognized node attributes:
+#   cost=<int>                  added to the running cost estimate when this node fires
+#   outcome=success|failure     terminal nodes only — colors the node once reached
+#   start=true                  marks the entry point of the graph (exactly one node may
+#                                set this; falls back to the first declared node if omitted)
+
+title "Todo API request flow"
+about "Handles GET and PUT requests through a Redis-backed sliding-window rate limiter, falling back to a Postgres counter if Redis is down."
+about "After the quota check and a JWT validation step, reads go through a cache-or-Postgres path and writes go straight to Postgres, invalidating the cache afterward."
+
+node A action "request /api/*" cost=1 start=true
+node B decision "redis reachable?"
+node C action "check sliding window counter (redis)" cost=2
+node D decision "postgres reachable?"
+node E action "check counter (postgres fallback)" cost=8
+node F terminal "fail-open, allow request" outcome=success
+node G decision "under quota?"
+node G2 terminal "reject 429" outcome=failure
+node H decision "jwt valid?"
+node H2 terminal "reject 401" outcome=failure
+node I decision "read or write?"
+node J action "build cache key" cost=1
+node K decision "cache hit?"
+node K2 terminal "return cached todos" cost=1 outcome=success
+node L action "query postgres" cost=12
+node M action "populate redis cache" cost=2
+node N action "mutate todo in postgres" cost=10
+node O action "scan + delete cache keys" cost=4
+node Q terminal "return 200" outcome=success
+
+edge A -> B
+edge B -> C : redisUp=true
+edge B -> D : redisUp=false
+edge C -> G
+edge D -> E : postgresUp=true
+edge D -> F : postgresUp=false
+edge E -> G
+edge F -> H
+edge G -> G2 : overQuota=true
+edge G -> H : overQuota=false
+edge H -> H2 : jwtValid=false
+edge H -> I : jwtValid=true
+edge I -> J : operation=read
+edge I -> N : operation=write
+edge J -> K
+edge K -> K2 : cacheHit=true
+edge K -> L : cacheHit=false
+edge L -> M
+edge M -> Q
+edge N -> O
+edge O -> Q
+`;
+
+const srcEl = document.getElementById('src');
+const togglesList = document.getElementById('togglesList');
+const statusRow = document.getElementById('statusRow');
+const warningsList = document.getElementById('warningsList');
+const parseErrorEl = document.getElementById('parseError');
+const copyLinkStatus = document.getElementById('copyLinkStatus');
+let state = {};
+
+// ---- persistence: URL hash (shareable) + localStorage (last-used) ----
+
+function encodeGraphForHash(str) {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  bytes.forEach(b => { binary += String.fromCharCode(b); });
+  return btoa(binary);
+}
+
+function decodeGraphFromHash(hash) {
+  const b64 = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!b64) return null;
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function loadInitialSource() {
+  if (location.hash && location.hash.length > 1) {
+    try {
+      const decoded = decodeGraphFromHash(location.hash);
+      if (decoded !== null) return decoded;
+    } catch (err) {
+      console.error('Failed to decode graph from URL hash:', err);
+    }
+  }
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) return saved;
+  } catch (err) {
+    // localStorage unavailable (private mode, etc.) — fall through to example
+  }
+  return EXAMPLE;
+}
+
+document.getElementById('reset').addEventListener('click', () => {
+  srcEl.value = EXAMPLE;
+  state = {};
+  try { localStorage.removeItem(STORAGE_KEY); } catch (err) { /* ignore */ }
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  rebuild();
+});
+
+document.getElementById('copyLink').addEventListener('click', () => {
+  try {
+    const encoded = encodeGraphForHash(srcEl.value);
+    location.hash = encoded;
+    const url = location.href;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => {
+        copyLinkStatus.textContent = 'Link copied!';
+        setTimeout(() => { copyLinkStatus.textContent = ''; }, 2500);
+      }).catch(() => {
+        copyLinkStatus.textContent = 'Copy failed — copy the address bar manually.';
+      });
+    } else {
+      copyLinkStatus.textContent = 'Copy the address bar to share.';
+    }
+  } catch (err) {
+    console.error('Failed to build share link:', err);
+    copyLinkStatus.textContent = 'Could not build a share link for this graph.';
+  }
+});
+
+srcEl.value = loadInitialSource();
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Parses a trailing "key=value key2=value2 ..." string into an attrs object.
+// Returns { attrs, error } — error is a human-readable string on the first bad token.
+function parseAttrs(attrStr) {
+  const attrs = {};
+  const trimmed = attrStr.trim();
+  if (!trimmed) return { attrs, error: null };
+  const tokens = trimmed.split(/\s+/);
+  for (const tok of tokens) {
+    const m = tok.match(/^(\w+)=(\S+)$/);
+    if (!m) return { attrs, error: `malformed attribute "${tok}" — expected key=value` };
+    attrs[m[1]] = m[2];
+  }
+  return { attrs, error: null };
+}
+
+// Parses the line-based DSL. Returns {nodes, edges, errors, startId}.
+// errors are collected with line numbers so a bad line doesn't fail silently.
+// Each edge carries a `conditions` array of {var, value} pairs (AND-combined);
+// an empty array means the edge is unconditional/default.
+function parseDSL(text) {
+  const nodes = [];
+  const edges = [];
+  const errors = [];
+  const seenIds = new Set();
+  const lines = text.split('\n');
+  const nodeRe = /^node\s+(\S+)\s+(action|decision|terminal)\s+"([^"]*)"\s*(.*)$/;
+  const edgeRe = /^edge\s+(\S+)\s*->\s*(\S+)(?:\s*:\s*(.+))?\s*$/;
+  const titleRe = /^title\s+"([^"]*)"\s*$/;
+  const aboutRe = /^about\s+"([^"]*)"\s*$/;
+  let title = null;
+  const aboutParagraphs = [];
+
+  lines.forEach((raw, idx) => {
+    const lineNum = idx + 1;
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+
+    if (line.startsWith('node ')) {
+      const m = line.match(nodeRe);
+      if (!m) {
+        errors.push(`Line ${lineNum}: malformed node — expected: node ID type "label" [attr=value ...]`);
+        return;
+      }
+      const id = m[1];
+      if (!VALID_ID_RE.test(id)) {
+        errors.push(`Line ${lineNum}: node id "${id}" isn't valid — use letters, numbers, underscore, starting with a letter.`);
+        return;
+      }
+      if (seenIds.has(id)) {
+        errors.push(`Line ${lineNum}: node id "${id}" is declared more than once.`);
+        return;
+      }
+
+      const { attrs, error: attrError } = parseAttrs(m[4] || '');
+      if (attrError) {
+        errors.push(`Line ${lineNum}: ${attrError}`);
+        return;
+      }
+
+      let cost = 0;
+      if (attrs.cost !== undefined) {
+        if (!/^\d+$/.test(attrs.cost)) {
+          errors.push(`Line ${lineNum}: cost must be a non-negative integer, got "${attrs.cost}"`);
+          return;
+        }
+        cost = parseInt(attrs.cost, 10);
+      }
+
+      let outcome = attrs.outcome !== undefined ? attrs.outcome : null;
+      if (outcome && outcome !== 'success' && outcome !== 'failure') {
+        errors.push(`Line ${lineNum}: outcome must be "success" or "failure", got "${outcome}"`);
+        return;
+      }
+      if (outcome && m[2] !== 'terminal') {
+        errors.push(`Line ${lineNum}: outcome=... is only meaningful on terminal nodes (node "${id}" is ${m[2]}).`);
+        return;
+      }
+
+      let start = false;
+      if (attrs.start !== undefined) {
+        if (attrs.start !== 'true') {
+          errors.push(`Line ${lineNum}: start must be "true" if present, got "${attrs.start}"`);
+          return;
+        }
+        start = true;
+      }
+
+      seenIds.add(id);
+      nodes.push({ id, type: m[2], label: m[3], cost, outcome, start });
+      return;
+    }
+
+    if (line.startsWith('edge ')) {
+      const m = line.match(edgeRe);
+      if (!m) {
+        errors.push(`Line ${lineNum}: malformed edge — expected: edge FROM -> TO [: var=value[, var2=value2 ...]]`);
+        return;
+      }
+
+      let conditions = [];
+      if (m[3] !== undefined) {
+        const parts = m[3].split(',').map(s => s.trim()).filter(Boolean);
+        if (parts.length === 0) {
+          errors.push(`Line ${lineNum}: empty condition after ":" — remove the colon or add var=value.`);
+          return;
+        }
+        let badPart = null;
+        for (const part of parts) {
+          const cm = part.match(/^(\w+)=(\S+)$/);
+          if (!cm) { badPart = part; break; }
+          conditions.push({ var: cm[1], value: cm[2] });
+        }
+        if (badPart) {
+          errors.push(`Line ${lineNum}: malformed condition "${badPart}" — expected var=value`);
+          return;
+        }
+      }
+
+      edges.push({ from: m[1], to: m[2], conditions });
+      return;
+    }
+
+    if (line.startsWith('title ')) {
+      const m = line.match(titleRe);
+      if (!m) {
+        errors.push(`Line ${lineNum}: malformed title — expected: title "text"`);
+        return;
+      }
+      if (title !== null) {
+        errors.push(`Line ${lineNum}: multiple "title" directives found — only the first one is used.`);
+        return;
+      }
+      title = m[1];
+      return;
+    }
+
+    if (line.startsWith('about ')) {
+      const m = line.match(aboutRe);
+      if (!m) {
+        errors.push(`Line ${lineNum}: malformed about — expected: about "text"`);
+        return;
+      }
+      aboutParagraphs.push(m[1]);
+      return;
+    }
+
+    errors.push(`Line ${lineNum}: unrecognized — lines must start with "node", "edge", "title", or "about" (or "#" for a comment).`);
+  });
+
+  // catch edges referencing nodes that were never declared
+  const idSet = new Set(nodes.map(n => n.id));
+  edges.forEach((e) => {
+    if (!idSet.has(e.from)) errors.push(`Edge references unknown node "${e.from}".`);
+    if (!idSet.has(e.to)) errors.push(`Edge references unknown node "${e.to}".`);
+  });
+
+  // resolve the explicit start node (start=true attribute). Falls back to the
+  // first declared node so existing graphs without a start attr still work.
+  let startId = null;
+  const startNodes = nodes.filter(n => n.start);
+  if (startNodes.length > 1) {
+    errors.push(`Multiple nodes declared start=true (${startNodes.map(n => n.id).join(', ')}) — only one node may be the start.`);
+    startId = startNodes[0].id;
+  } else if (startNodes.length === 1) {
+    startId = startNodes[0].id;
+  } else if (nodes.length > 0) {
+    startId = nodes[0].id;
+  }
+
+  return { nodes, edges, errors, startId, title, aboutParagraphs };
+}
+
+function collectVariables(edges) {
+  const vars = {};
+  for (const e of edges) {
+    for (const c of e.conditions) {
+      if (!vars[c.var]) vars[c.var] = new Set();
+      vars[c.var].add(c.value);
+    }
+  }
+  return vars;
+}
+
+function isBoolean(valueSet) {
+  const vals = [...valueSet];
+  return vals.length <= 2 && vals.every(v => v === 'true' || v === 'false');
+}
+
+// BUGFIX (1): previously always defaulted boolean-shaped variables to 'true', even if
+// the graph only ever declared that variable as 'false' (which then never matched
+// anything and silently produced a bogus "stuck" result on first load). Now it
+// only defaults to 'true' when 'true' is actually one of the declared values.
+//
+// BUGFIX (2): previously only assigned a default when state[name] was undefined —
+// i.e. only for brand-new variables. If you edited the source so an *existing*
+// variable's value set changed (renamed a value, or shrank a 3-way select down to
+// boolean true/false), the old value stayed in `state` even though it no longer
+// belonged to that variable. The toggle would visually show its first option
+// (the browser's fallback when nothing matches) while `state` still held the
+// invalid stale value underneath, so the simulated path silently used the wrong
+// thing. Now it re-defaults whenever the current value isn't in the (possibly
+// new) value set, not just when it's completely unset.
+function ensureStateDefaults(vars) {
+  for (const name in vars) {
+    const valueSet = vars[name];
+    if (state[name] !== undefined && valueSet.has(state[name])) continue;
+    if (isBoolean(valueSet) && valueSet.has('true')) {
+      state[name] = 'true';
+    } else {
+      state[name] = [...valueSet][0];
+    }
+  }
+  for (const key of Object.keys(state)) {
+    if (!vars[key]) delete state[key];
+  }
+}
+
+function renderToggles(vars) {
+  togglesList.innerHTML = '';
+  const names = Object.keys(vars);
+  if (names.length === 0) {
+    togglesList.innerHTML = '<div style="color:var(--muted);font-size:12.5px;">No conditions yet — add a var=value on an edge.</div>';
+    return;
+  }
+  names.forEach((name, i) => {
+    const valueSet = vars[name];
+    const inputId = 'toggle_' + i;
+    const row = document.createElement('div');
+    row.className = 'toggle-row';
+
+    const label = document.createElement('label');
+    label.className = 'name';
+    label.setAttribute('for', inputId);
+    label.textContent = name;
+    row.appendChild(label);
+
+    if (isBoolean(valueSet)) {
+      const wrap = document.createElement('label');
+      wrap.className = 'switch';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = inputId;
+      input.checked = state[name] === 'true';
+      input.addEventListener('change', () => {
+        state[name] = input.checked ? 'true' : 'false';
+        rebuild();
+      });
+      const slider = document.createElement('span');
+      slider.className = 'slider';
+      wrap.appendChild(input);
+      wrap.appendChild(slider);
+      row.appendChild(wrap);
+    } else {
+      const select = document.createElement('select');
+      select.id = inputId;
+      for (const v of valueSet) {
+        const opt = document.createElement('option');
+        opt.value = v; opt.textContent = v;
+        if (v === state[name]) opt.selected = true;
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => {
+        state[name] = select.value;
+        rebuild();
+      });
+      row.appendChild(select);
+    }
+    togglesList.appendChild(row);
+  });
+}
+
+// BUGFIX: previously an unconditional edge on a node was always chosen over a
+// conditional one ("find(!varName) || find(matches state)"), so any decision
+// node with both a default edge and condition-specific edges would never
+// actually branch on its toggle — the default silently won every time.
+// Conditional matches now take priority; the unconditional edge is only used
+// as a genuine fallback when no condition matches. A conditional edge matches
+// only when *all* of its conditions agree with the current state (AND).
+function computePath(nodes, edges, state, startId) {
+  const activeNodes = new Set();
+  const activeEdgeSet = new Set();
+  if (nodes.length === 0) {
+    return { activeNodes, activeEdgeSet, stuckAt: null, terminalHit: null, totalCost: 0, loopLimitHit: false };
+  }
+  const nodeById = Object.fromEntries(nodes.map(n => [n.id, n]));
+  let current = startId || nodes[0].id;
+  let totalCost = 0;
+  let steps = 0;
+  let stuckAt = null;
+  let terminalHit = null;
+  let loopLimitHit = false;
+
+  while (true) {
+    if (steps >= MAX_WALK_STEPS) { loopLimitHit = true; break; }
+    steps++;
+    activeNodes.add(current);
+    totalCost += (nodeById[current]?.cost || 0);
+    if (nodeById[current]?.type === 'terminal') { terminalHit = current; break; }
+
+    const outgoing = edges.filter(e => e.from === current);
+    if (outgoing.length === 0) { stuckAt = current; break; }
+
+    let chosenEdge = outgoing.find(e => e.conditions.length > 0 && e.conditions.every(c => state[c.var] === c.value)) ||
+                     outgoing.find(e => e.conditions.length === 0);
+
+    if (!chosenEdge) { stuckAt = current; break; }
+    activeEdgeSet.add(chosenEdge.from + '->' + chosenEdge.to);
+    current = chosenEdge.to;
+  }
+  return { activeNodes, activeEdgeSet, stuckAt, terminalHit, totalCost, loopLimitHit };
+}
+
+// Plain DFS with a recursion stack over the raw adjacency (ignores toggle
+// state entirely — this is a structural "can node X reach itself" check, not
+// a simulation of any particular path). Returns an array of cycles, each a
+// list of node ids starting and ending at the same node.
+function detectCycles(nodes, edges) {
+  const adj = {};
+  for (const e of edges) (adj[e.from] = adj[e.from] || []).push(e.to);
+  const WHITE = 0, GRAY = 1, BLACK = 2;
+  const color = {};
+  nodes.forEach(n => { color[n.id] = WHITE; });
+  const cycles = [];
+  const stack = [];
+
+  function dfs(u) {
+    color[u] = GRAY;
+    stack.push(u);
+    for (const v of (adj[u] || [])) {
+      if (color[v] === GRAY) {
+        const idx = stack.indexOf(v);
+        if (idx !== -1) cycles.push(stack.slice(idx).concat(v));
+      } else if (color[v] === WHITE) {
+        dfs(v);
+      }
+    }
+    stack.pop();
+    color[u] = BLACK;
+  }
+
+  for (const n of nodes) {
+    if (color[n.id] === WHITE) dfs(n.id);
+  }
+  return cycles;
+}
+
+// BUGFIX: missing-branch warnings compared each node's covered values against
+// every value that variable takes anywhere in the graph. A node with a
+// catch-all (unconditional) edge already handles any value the specific
+// branches don't — that's not a gap, it's a deliberate default — so it no
+// longer gets flagged.
+//
+// NOTE: with compound (AND) conditions, proving full combinational coverage
+// per node is a much harder problem (it's now about combinations, not single
+// values). This stays a per-variable approximation: for each variable that
+// appears anywhere in a node's outgoing conditions, it flags values of that
+// variable that never appear in *any* condition on that node — regardless of
+// what else is being AND-ed alongside it. It can under- or over-flag when
+// several variables interact, but it still catches the common case (a value
+// nobody bothered to branch on at all).
+function detectWarnings(nodes, edges, vars, startId) {
+  const warnings = [];
+  const outgoingByNode = {};
+  for (const e of edges) (outgoingByNode[e.from] = outgoingByNode[e.from] || []).push(e);
+
+  for (const nodeId in outgoingByNode) {
+    const nodeEdges = outgoingByNode[nodeId];
+    const hasCatchAll = nodeEdges.some(e => e.conditions.length === 0);
+    if (hasCatchAll) continue;
+    const byVar = {};
+    nodeEdges.forEach(e => {
+      e.conditions.forEach(c => {
+        (byVar[c.var] = byVar[c.var] || new Set()).add(c.value);
+      });
+    });
+    for (const varName in byVar) {
+      const missing = [...(vars[varName] || [])].filter(v => !byVar[varName].has(v));
+      if (missing.length > 0) {
+        warnings.push(`Node "${escapeHtml(nodeId)}" may have no branch for ${escapeHtml(varName)}=${escapeHtml(missing.join(', '))} (approximate check — doesn't account for combinations with other conditions).`);
+      }
+    }
+  }
+
+  if (nodes.length > 0 && startId) {
+    const adj = {};
+    for (const e of edges) (adj[e.from] = adj[e.from] || []).push(e.to);
+    const seen = new Set([startId]);
+    const queue = [startId];
+    while (queue.length) {
+      const cur = queue.shift();
+      for (const nxt of (adj[cur] || [])) {
+        if (!seen.has(nxt)) { seen.add(nxt); queue.push(nxt); }
+      }
+    }
+    for (const n of nodes) {
+      if (!seen.has(n.id)) {
+        warnings.push(`Node "${escapeHtml(n.id)}" is unreachable from the start node — dead weight in the graph.`);
+      }
+    }
+  }
+
+  const cycles = detectCycles(nodes, edges);
+  const seenCycleKeys = new Set();
+  let reported = 0;
+  for (const c of cycles) {
+    const key = c.join('>');
+    if (seenCycleKeys.has(key)) continue;
+    seenCycleKeys.add(key);
+    if (reported >= 10) continue;
+    warnings.push(`Cycle detected: ${c.map(id => escapeHtml(id)).join(' -> ')}`);
+    reported++;
+  }
+
+  return warnings;
+}
+
+// Enumerates the cartesian product of every variable's possible values and
+// runs computePath once per combination. Capped at MAX_COMBOS — a handful of
+// boolean variables is fine, but this is a brute-force enumeration so it
+// blows up fast (2^n for n booleans).
+function enumerateCombinations(nodes, edges, vars, startId) {
+  const varNames = Object.keys(vars);
+  if (varNames.length === 0) return { tooMany: false, combos: [], total: 0 };
+
+  const domains = varNames.map(name => [...vars[name]]);
+  const total = domains.reduce((acc, d) => acc * d.length, 1);
+  if (total > MAX_COMBOS) return { tooMany: true, combos: [], total };
+
+  const combos = [];
+  const acc = {};
+
+  function recurse(i) {
+    if (i === varNames.length) {
+      const comboState = Object.assign({}, acc);
+      const result = computePath(nodes, edges, comboState, startId);
+      combos.push({
+        combo: comboState,
+        terminalHit: result.terminalHit,
+        totalCost: result.totalCost,
+        stuckAt: result.stuckAt,
+        loopLimitHit: result.loopLimitHit
+      });
+      return;
+    }
+    const name = varNames[i];
+    for (const val of domains[i]) {
+      acc[name] = val;
+      recurse(i + 1);
+    }
+  }
+
+  recurse(0);
+  return { tooMany: false, combos, total };
+}
+
+// Shows/hides the collapsible "About this flow" panel based on whether the
+// source declares a title and/or about paragraphs. Hidden entirely (rather
+// than shown empty) for graphs that don't use the directive, so it never
+// eats space or attention it hasn't earned.
+function renderAbout(title, aboutParagraphs) {
+  const panel = document.getElementById('aboutPanel');
+  const summaryEl = document.getElementById('aboutSummaryLabel');
+  const contentEl = document.getElementById('aboutContent');
+
+  if (!title && aboutParagraphs.length === 0) {
+    panel.style.display = 'none';
+    return;
+  }
+
+  panel.style.display = '';
+  summaryEl.textContent = title ? title : 'About this flow';
+  contentEl.innerHTML = aboutParagraphs.map(p => `<p>${escapeHtml(p)}</p>`).join('');
+}
+
+function renderCombinations(nodes, edges, vars, startId) {
+  const comboContent = document.getElementById('comboContent');
+  const summaryEl = document.getElementById('comboSummaryLabel');
+  const varNames = Object.keys(vars);
+
+  if (nodes.length === 0 || varNames.length === 0) {
+    summaryEl.textContent = 'Cost across toggle combinations';
+    comboContent.innerHTML = '<div style="color:var(--muted);">No conditions to vary yet.</div>';
+    return;
+  }
+
+  const { tooMany, combos, total } = enumerateCombinations(nodes, edges, vars, startId);
+  summaryEl.textContent = `Cost across toggle combinations (${total})`;
+
+  if (tooMany) {
+    comboContent.innerHTML = `<div class="deadend-text">Too many combinations to enumerate (${total}, cap is ${MAX_COMBOS}) — reduce the number of variables to see this breakdown.</div>`;
+    return;
+  }
+
+  const reaching = combos.filter(c => c.terminalHit);
+  let summaryHTML = '';
+  if (reaching.length > 0) {
+    const best = reaching.reduce((a, b) => (a.totalCost <= b.totalCost ? a : b));
+    const worst = reaching.reduce((a, b) => (a.totalCost >= b.totalCost ? a : b));
+    summaryHTML = `<div style="margin-bottom:8px;">Best case: <strong>${best.totalCost}ms</strong> (${escapeHtml(best.terminalHit)}) &nbsp;\u00b7&nbsp; Worst case: <strong>${worst.totalCost}ms</strong> (${escapeHtml(worst.terminalHit)})</div>`;
+  }
+
+  const rows = combos.map(c => {
+    const comboStr = Object.entries(c.combo).map(([k, v]) => `${k}=${v}`).join(', ');
+    let outcome;
+    if (c.terminalHit) outcome = escapeHtml(c.terminalHit);
+    else if (c.loopLimitHit) outcome = 'step limit / cycle';
+    else if (c.stuckAt) outcome = `stuck at ${escapeHtml(c.stuckAt)}`;
+    else outcome = '\u2014';
+    return `<tr><td class="combo-cell">${escapeHtml(comboStr)}</td><td class="combo-cell">${outcome}</td><td class="combo-cell combo-cost">${c.totalCost}ms</td></tr>`;
+  }).join('');
+
+  comboContent.innerHTML = summaryHTML +
+    `<table class="combo-table"><thead><tr><th class="combo-cell">Combination</th><th class="combo-cell">Result</th><th class="combo-cell combo-cost">Cost</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// Builds Cytoscape elements from the parsed graph and pushes them into the
+// live cy instance, re-laying-out with dagre, then marks the active path.
+// Unlike the old Mermaid approach this doesn't regenerate a text string —
+// it mutates the existing graph object directly, so toggles feel instant.
+// Small glyph vocabulary prefixed onto node labels — a person scanning the
+// diagram gets the node type and (for terminals) the outcome from the text
+// itself, not just from color, which also holds up for colorblind users and
+// at a glance before the eye settles on any single node.
+function glyphForNode(n) {
+  if (n.type === 'action') return '\u203a  ';       // ›
+  if (n.type === 'decision') return '?  ';
+  if (n.type === 'terminal') {
+    if (n.outcome === 'success') return '\u2713  '; // ✓
+    if (n.outcome === 'failure') return '\u2715  '; // ✕
+    return '\u25aa  ';                              // ▪
+  }
+  return '';
+}
+
+function updateDiagram(nodes, edges, activeNodes, activeEdgeSet, stuckAt, terminalHit) {
+  const elements = [];
+  for (const n of nodes) {
+    elements.push({ data: { id: n.id, label: glyphForNode(n) + n.label, type: n.type, outcome: n.outcome || '' } });
+  }
+  edges.forEach((e, i) => {
+    const label = e.conditions.length > 0 ? e.conditions.map(c => `${c.var}=${c.value}`).join(', ') : '';
+    elements.push({ data: { id: 'e' + i, source: e.from, target: e.to, label } });
+  });
+
+  cy.elements().remove();
+  cy.add(elements);
+
+  try {
+    cy.layout({ name: 'dagre', rankDir: 'TB', nodeSep: 45, rankSep: 70, animate: false }).run();
+  } catch (err) {
+    // dagre extension failed to load (offline / CDN blocked) — still usable, just less tidy
+    cy.layout({ name: 'breadthfirst', directed: true, animate: false }).run();
+  }
+
+  cy.nodes().removeClass('active success failure stuck');
+  cy.edges().removeClass('active');
+
+  activeNodes.forEach(id => {
+    cy.getElementById(id).addClass('active');
+  });
+  edges.forEach((e, i) => {
+    if (activeEdgeSet.has(e.from + '->' + e.to)) cy.getElementById('e' + i).addClass('active');
+  });
+
+  if (terminalHit) {
+    const n = nodes.find(nn => nn.id === terminalHit);
+    if (n && n.outcome === 'success') cy.getElementById(terminalHit).addClass('success');
+    else if (n && n.outcome === 'failure') cy.getElementById(terminalHit).addClass('failure');
+  }
+  if (stuckAt) {
+    cy.getElementById(stuckAt).addClass('stuck');
+  }
+
+  cy.fit(undefined, 30);
+}
+
+function rebuild() {
+  try { localStorage.setItem(STORAGE_KEY, srcEl.value); } catch (err) { /* storage unavailable */ }
+
+  const { nodes, edges, errors, startId, title, aboutParagraphs } = parseDSL(srcEl.value);
+
+  if (errors.length > 0) {
+    parseErrorEl.innerHTML = errors.map(e => escapeHtml(e)).join('<br>');
+  } else {
+    parseErrorEl.innerHTML = '';
+  }
+
+  renderAbout(title, aboutParagraphs);
+
+  const vars = collectVariables(edges);
+  ensureStateDefaults(vars);
+  renderToggles(vars);
+
+  const { activeNodes, activeEdgeSet, stuckAt, terminalHit, totalCost, loopLimitHit } = computePath(nodes, edges, state, startId);
+  const warnings = detectWarnings(nodes, edges, vars, startId);
+
+  warningsList.innerHTML = warnings.length
+    ? warnings.map(w => `<div class="warn-item">${w}</div>`).join('')
+    : '<div class="none">No structural issues detected.</div>';
+
+  renderCombinations(nodes, edges, vars, startId);
+
+  let statusHTML = `<span><strong>${activeNodes.size}</strong> nodes on active path</span>`;
+  statusHTML += `<span>Estimated cost: <strong>${totalCost}ms</strong></span>`;
+  if (terminalHit) {
+    const n = nodes.find(nn => nn.id === terminalHit);
+    const cls = n && n.outcome === 'success' ? 'success-text' : n && n.outcome === 'failure' ? 'failure-text' : '';
+    statusHTML += `<span>Terminal reached: <strong class="${cls}">${escapeHtml(terminalHit)}</strong></span>`;
+  }
+  if (stuckAt) statusHTML += `<span class="deadend-text">Dead end at "${escapeHtml(stuckAt)}" — no matching edge for current toggle state</span>`;
+  if (loopLimitHit) statusHTML += `<span class="danger">Step limit reached (${MAX_WALK_STEPS}) — likely a cycle in the graph</span>`;
+  statusRow.innerHTML = statusHTML;
+
+  if (nodes.length === 0) {
+    cy.elements().remove();
+    return;
+  }
+
+  try {
+    updateDiagram(nodes, edges, activeNodes, activeEdgeSet, stuckAt, terminalHit);
+  } catch (err) {
+    console.error('Diagram render failed:', err);
+  }
+}
+
+let debounceTimer;
+srcEl.addEventListener('input', () => {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(rebuild, 400);
+});
+
+rebuild();
+</script>
+</body>
+</html>
