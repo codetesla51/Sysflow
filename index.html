@@ -84,6 +84,36 @@
     resize: vertical;
   }
 
+  /* CodeMirror editor for the graph source — falls back to the plain
+     textarea above if the CDN is blocked (see the JS init guard). */
+  .CodeMirror.cm-s-flowsim {
+    height: clamp(200px, 40vh, 320px);
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .cm-s-flowsim .CodeMirror-gutters {
+    background: var(--panel-alt);
+    border-right: 1px solid var(--border);
+  }
+  .cm-s-flowsim .CodeMirror-linenumber { color: var(--muted); }
+  .cm-s-flowsim .CodeMirror-cursor { border-left: 1.5px solid var(--ink); }
+  .cm-s-flowsim .CodeMirror-selected { background: rgba(15,0,0,0.08) !important; }
+  .cm-s-flowsim .CodeMirror-matchingbracket { color: inherit; background: rgba(15,0,0,0.08); }
+  /* token colors — reuses the tool's existing accent palette rather than
+     introducing new hues, so the editor and diagram read as one system */
+  .cm-s-flowsim .cm-comment { color: var(--muted); font-style: italic; }
+  .cm-s-flowsim .cm-keyword { color: var(--ink); font-weight: 700; }
+  .cm-s-flowsim .cm-type { color: var(--path); font-weight: 600; }
+  .cm-s-flowsim .cm-string { color: var(--ink-soft); }
+  .cm-s-flowsim .cm-attribute { color: var(--deadend); }
+  .cm-s-flowsim .cm-variable { color: var(--success); }
+  .cm-s-flowsim .cm-operator { color: var(--muted); }
+  .cm-s-flowsim .cm-number { color: var(--ink); }
+
   .toggles { margin-top: 0; }
   .toggle-row {
     display: flex;
@@ -268,6 +298,9 @@
     button { width: 100%; }
   }
 </style>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/mode/simple.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.min.js"></script>
@@ -442,18 +475,44 @@ const cy = cytoscape({
         'arrow-scale': 0.85,
         'curve-style': 'taxi',
         'taxi-direction': 'vertical',
-        'taxi-turn': '50%',
-        'taxi-turn-min-distance': 12,
-        'font-size': 10.5,
+        'taxi-turn': '78%',
+        'taxi-turn-min-distance': 22,
+        'font-size': 9,
         'label': 'data(label)',
         'color': '#424245',
+        'text-wrap': 'wrap',
+        'text-max-width': '80px',
+        'text-margin-y': -6,
         'text-background-color': '#f8f7f7',
         'text-background-opacity': 1,
-        'text-background-padding': '3px',
+        'text-background-padding': '2px',
         'text-border-width': 1,
         'text-border-color': 'rgba(15,0,0,0.14)',
         'text-border-opacity': 1,
         'text-border-style': 'solid'
+      }
+    },
+    /* edges sharing a source fan out at very different angles right where
+       they leave a decision node — their labels used to land on top of each
+       other right under the node. Placing the label near the source (before
+       taxi-turn) instead of at the path midpoint keeps each one anchored to
+       its own edge, right where it diverges from its siblings. */
+    { selector: 'edge[label != ""]', style: {
+        'source-label': 'data(label)',
+        'label': '',
+        'source-text-offset': 26,
+        'font-size': 9,
+        'text-wrap': 'wrap',
+        'text-max-width': '80px',
+        'text-margin-y': -4,
+        'text-background-color': '#f8f7f7',
+        'text-background-opacity': 1,
+        'text-background-padding': '2px',
+        'text-border-width': 1,
+        'text-border-color': 'rgba(15,0,0,0.14)',
+        'text-border-opacity': 1,
+        'text-border-style': 'solid',
+        'color': '#424245'
       }
     },
     /* the active path "flows" — a dashed line whose offset is animated on
@@ -496,7 +555,8 @@ const STORAGE_KEY = 'flowsim:lastGraph';
 // title "text"                one-line heading for the "About this flow" panel (optional, only one allowed)
 // about "text"                one paragraph of explanation — repeat for more paragraphs (optional)
 // node <id> <action|decision|terminal> "label" [attr=value ...]
-// edge <from> -> <to> [: var=value[, var2=value2 ...]]     (no condition = unconditional/default edge)
+// edge <from> -> <to> [: cond[, cond2 ...][ | cond3[, cond4 ...] ...]]     (no condition = unconditional/default edge)
+//   conditions are var=value; comma = AND, "|" = OR (comma binds tighter than "|")
 //
 // recognized node attributes:
 //   cost=<int>                  added to the running cost estimate when this node fires
@@ -506,7 +566,8 @@ const STORAGE_KEY = 'flowsim:lastGraph';
 const EXAMPLE = `# title "text"                one-line heading for the "About this flow" panel (optional, only one allowed)
 # about "text"                one paragraph of explanation — repeat for more paragraphs (optional)
 # node <id> <action|decision|terminal> "label" [attr=value ...]
-# edge <from> -> <to> [: var=value[, var2=value2 ...]]     (no condition = unconditional/default edge)
+# edge <from> -> <to> [: cond[, cond2 ...][ | cond3[, cond4 ...] ...]]     (no condition = unconditional/default edge)
+#   conditions are var=value; comma = AND, "|" = OR (comma binds tighter than "|")
 #
 # recognized node attributes:
 #   cost=<int>                  added to the running cost estimate when this node fires
@@ -568,6 +629,19 @@ const warningsList = document.getElementById('warningsList');
 const parseErrorEl = document.getElementById('parseError');
 const copyLinkStatus = document.getElementById('copyLinkStatus');
 let state = {};
+let cm = null; // set below if CodeMirror loads; every read/write of the
+               // graph source goes through getSrcValue()/setSrcValue() so
+               // the rest of the app doesn't care whether CodeMirror or the
+               // plain textarea underneath is actually holding the text.
+
+function getSrcValue() {
+  return cm ? cm.getValue() : srcEl.value;
+}
+
+function setSrcValue(v) {
+  if (cm) cm.setValue(v);
+  else srcEl.value = v;
+}
 
 // ---- persistence: URL hash (shareable) + localStorage (last-used) ----
 
@@ -606,7 +680,7 @@ function loadInitialSource() {
 }
 
 document.getElementById('reset').addEventListener('click', () => {
-  srcEl.value = EXAMPLE;
+  setSrcValue(EXAMPLE);
   state = {};
   try { localStorage.removeItem(STORAGE_KEY); } catch (err) { /* ignore */ }
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
@@ -615,7 +689,7 @@ document.getElementById('reset').addEventListener('click', () => {
 
 document.getElementById('copyLink').addEventListener('click', () => {
   try {
-    const encoded = encodeGraphForHash(srcEl.value);
+    const encoded = encodeGraphForHash(getSrcValue());
     location.hash = encoded;
     const url = location.href;
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -635,6 +709,43 @@ document.getElementById('copyLink').addEventListener('click', () => {
 });
 
 srcEl.value = loadInitialSource();
+
+// Upgrade the plain textarea into a real syntax-highlighted editor. Guarded
+// the same defensive way the dagre layout is elsewhere in this file: if the
+// CDN didn't load, we just keep using the plain textarea untouched.
+if (window.CodeMirror) {
+  try {
+    CodeMirror.defineSimpleMode('flowsim', {
+      start: [
+        { regex: /#.*/, token: 'comment' },
+        { regex: /"(?:[^"\\]|\\.)*"/, token: 'string' },
+        { regex: /\b(?:node|edge|title|about)\b/, token: 'keyword' },
+        { regex: /\b(?:action|decision|terminal)\b/, token: 'type' },
+        { regex: /\b(?:cost|outcome|start)(?==)/, token: 'attribute' },
+        { regex: /->/, token: 'operator' },
+        { regex: /[:|,]/, token: 'operator' },
+        { regex: /\b[A-Za-z_][A-Za-z0-9_]*(?==)/, token: 'variable' },
+        { regex: /=/, token: 'operator' },
+        { regex: /\d+/, token: 'number' },
+        { regex: /\s+/, token: null },
+        { regex: /[A-Za-z_][A-Za-z0-9_]*/, token: null },
+        { regex: /./, token: null }
+      ]
+    });
+    cm = CodeMirror.fromTextArea(srcEl, {
+      mode: 'flowsim',
+      theme: 'flowsim',
+      lineNumbers: true,
+      lineWrapping: true,
+      viewportMargin: Infinity,
+      tabSize: 2
+    });
+    cm.getWrapperElement().setAttribute('aria-label', 'Graph definition source');
+  } catch (err) {
+    console.error('CodeMirror failed to initialize — falling back to the plain textarea:', err);
+    cm = null;
+  }
+}
 
 function escapeHtml(str) {
   return String(str)
@@ -661,8 +772,9 @@ function parseAttrs(attrStr) {
 
 // Parses the line-based DSL. Returns {nodes, edges, errors, startId}.
 // errors are collected with line numbers so a bad line doesn't fail silently.
-// Each edge carries a `conditions` array of {var, value} pairs (AND-combined);
-// an empty array means the edge is unconditional/default.
+// Each edge carries a `conditionGroups` array — an OR-list of AND-groups,
+// e.g. "a=true, b=false | c=true" -> [[a=true,b=false],[c=true]]. An empty
+// array means the edge is unconditional/default.
 function parseDSL(text) {
   const nodes = [];
   const edges = [];
@@ -670,7 +782,7 @@ function parseDSL(text) {
   const seenIds = new Set();
   const lines = text.split('\n');
   const nodeRe = /^node\s+(\S+)\s+(action|decision|terminal)\s+"([^"]*)"\s*(.*)$/;
-  const edgeRe = /^edge\s+(\S+)\s*->\s*(\S+)(?:\s*:\s*(.+))?\s*$/;
+  const edgeRe = /^edge\s+([^\s:]+)\s*->\s*([^\s:]+)(?:\s*:\s*(.+))?\s*$/;
   const titleRe = /^title\s+"([^"]*)"\s*$/;
   const aboutRe = /^about\s+"([^"]*)"\s*$/;
   let title = null;
@@ -739,30 +851,41 @@ function parseDSL(text) {
     if (line.startsWith('edge ')) {
       const m = line.match(edgeRe);
       if (!m) {
-        errors.push(`Line ${lineNum}: malformed edge — expected: edge FROM -> TO [: var=value[, var2=value2 ...]]`);
+        errors.push(`Line ${lineNum}: malformed edge — expected: edge FROM -> TO [: var=value[, var2=value2 ...][ | var3=value3 ...]]`);
         return;
       }
 
-      let conditions = [];
+      // "a=true, b=false | c=true" -> [[a=true, b=false], [c=true]]
+      // Comma AND-combines within a group; "|" OR-combines between groups —
+      // the edge fires if ANY group has ALL of its conditions match.
+      let conditionGroups = [];
       if (m[3] !== undefined) {
-        const parts = m[3].split(',').map(s => s.trim()).filter(Boolean);
-        if (parts.length === 0) {
-          errors.push(`Line ${lineNum}: empty condition after ":" — remove the colon or add var=value.`);
+        const rawGroups = m[3].split('|').map(s => s.trim());
+        if (rawGroups.some(g => g === '')) {
+          errors.push(`Line ${lineNum}: empty condition group — check for a stray "|" or a ":" with nothing after it.`);
           return;
         }
         let badPart = null;
-        for (const part of parts) {
-          const cm = part.match(/^(\w+)=(\S+)$/);
-          if (!cm) { badPart = part; break; }
-          conditions.push({ var: cm[1], value: cm[2] });
+        for (const rawGroup of rawGroups) {
+          const parts = rawGroup.split(',').map(s => s.trim()).filter(Boolean);
+          if (parts.length === 0) { badPart = rawGroup; break; }
+          const group = [];
+          let bad = false;
+          for (const part of parts) {
+            const cm = part.match(/^(\w+)=(\S+)$/);
+            if (!cm) { badPart = part; bad = true; break; }
+            group.push({ var: cm[1], value: cm[2] });
+          }
+          if (bad) break;
+          conditionGroups.push(group);
         }
         if (badPart) {
-          errors.push(`Line ${lineNum}: malformed condition "${badPart}" — expected var=value`);
+          errors.push(`Line ${lineNum}: malformed condition "${badPart}" — expected var=value, comma-separated for AND, "|" for OR`);
           return;
         }
       }
 
-      edges.push({ from: m[1], to: m[2], conditions });
+      edges.push({ from: m[1], to: m[2], conditionGroups });
       return;
     }
 
@@ -819,9 +942,11 @@ function parseDSL(text) {
 function collectVariables(edges) {
   const vars = {};
   for (const e of edges) {
-    for (const c of e.conditions) {
-      if (!vars[c.var]) vars[c.var] = new Set();
-      vars[c.var].add(c.value);
+    for (const group of e.conditionGroups) {
+      for (const c of group) {
+        if (!vars[c.var]) vars[c.var] = new Set();
+        vars[c.var].add(c.value);
+      }
     }
   }
   return vars;
@@ -920,8 +1045,9 @@ function renderToggles(vars) {
 // node with both a default edge and condition-specific edges would never
 // actually branch on its toggle — the default silently won every time.
 // Conditional matches now take priority; the unconditional edge is only used
-// as a genuine fallback when no condition matches. A conditional edge matches
-// only when *all* of its conditions agree with the current state (AND).
+// as a genuine fallback when no condition matches. Each edge carries a list
+// of OR-groups, and each group is a list of AND-conditions — the edge fires
+// if ANY group has ALL of its conditions agree with the current state.
 function computePath(nodes, edges, state, startId) {
   const activeNodes = new Set();
   const activeEdgeSet = new Set();
@@ -946,8 +1072,9 @@ function computePath(nodes, edges, state, startId) {
     const outgoing = edges.filter(e => e.from === current);
     if (outgoing.length === 0) { stuckAt = current; break; }
 
-    let chosenEdge = outgoing.find(e => e.conditions.length > 0 && e.conditions.every(c => state[c.var] === c.value)) ||
-                     outgoing.find(e => e.conditions.length === 0);
+    let chosenEdge = outgoing.find(e => e.conditionGroups.length > 0 &&
+                       e.conditionGroups.some(group => group.every(c => state[c.var] === c.value))) ||
+                     outgoing.find(e => e.conditionGroups.length === 0);
 
     if (!chosenEdge) { stuckAt = current; break; }
     activeEdgeSet.add(chosenEdge.from + '->' + chosenEdge.to);
@@ -1011,12 +1138,14 @@ function detectWarnings(nodes, edges, vars, startId) {
 
   for (const nodeId in outgoingByNode) {
     const nodeEdges = outgoingByNode[nodeId];
-    const hasCatchAll = nodeEdges.some(e => e.conditions.length === 0);
+    const hasCatchAll = nodeEdges.some(e => e.conditionGroups.length === 0);
     if (hasCatchAll) continue;
     const byVar = {};
     nodeEdges.forEach(e => {
-      e.conditions.forEach(c => {
-        (byVar[c.var] = byVar[c.var] || new Set()).add(c.value);
+      e.conditionGroups.forEach(group => {
+        group.forEach(c => {
+          (byVar[c.var] = byVar[c.var] || new Set()).add(c.value);
+        });
       });
     });
     for (const varName in byVar) {
@@ -1152,7 +1281,8 @@ function renderCombinations(nodes, edges, vars, startId) {
     else if (c.loopLimitHit) outcome = 'step limit / cycle';
     else if (c.stuckAt) outcome = `stuck at ${escapeHtml(c.stuckAt)}`;
     else outcome = '\u2014';
-    return `<tr><td class="combo-cell">${escapeHtml(comboStr)}</td><td class="combo-cell">${outcome}</td><td class="combo-cell combo-cost">${c.totalCost}ms</td></tr>`;
+    const costCell = c.loopLimitHit ? 'n/a' : `${c.totalCost}ms`;
+    return `<tr><td class="combo-cell">${escapeHtml(comboStr)}</td><td class="combo-cell">${outcome}</td><td class="combo-cell combo-cost">${costCell}</td></tr>`;
   }).join('');
 
   comboContent.innerHTML = summaryHTML +
@@ -1184,15 +1314,17 @@ function updateDiagram(nodes, edges, activeNodes, activeEdgeSet, stuckAt, termin
     elements.push({ data: { id: n.id, label: glyphForNode(n) + n.label, type: n.type, outcome: n.outcome || '' } });
   }
   edges.forEach((e, i) => {
-    const label = e.conditions.length > 0 ? e.conditions.map(c => `${c.var}=${c.value}`).join(', ') : '';
-    elements.push({ data: { id: 'e' + i, source: e.from, target: e.to, label } });
+    const label = e.conditionGroups.length > 0
+      ? e.conditionGroups.map(group => group.map(c => `${c.var}=${c.value}`).join(', ')).join(' | ')
+      : '';
+    elements.push({ data: { id: 'edge:' + i, source: e.from, target: e.to, label } });
   });
 
   cy.elements().remove();
   cy.add(elements);
 
   try {
-    cy.layout({ name: 'dagre', rankDir: 'TB', nodeSep: 45, rankSep: 70, animate: false }).run();
+    cy.layout({ name: 'dagre', rankDir: 'TB', nodeSep: 65, rankSep: 85, animate: false }).run();
   } catch (err) {
     // dagre extension failed to load (offline / CDN blocked) — still usable, just less tidy
     cy.layout({ name: 'breadthfirst', directed: true, animate: false }).run();
@@ -1205,7 +1337,7 @@ function updateDiagram(nodes, edges, activeNodes, activeEdgeSet, stuckAt, termin
     cy.getElementById(id).addClass('active');
   });
   edges.forEach((e, i) => {
-    if (activeEdgeSet.has(e.from + '->' + e.to)) cy.getElementById('e' + i).addClass('active');
+    if (activeEdgeSet.has(e.from + '->' + e.to)) cy.getElementById('edge:' + i).addClass('active');
   });
 
   if (terminalHit) {
@@ -1221,9 +1353,9 @@ function updateDiagram(nodes, edges, activeNodes, activeEdgeSet, stuckAt, termin
 }
 
 function rebuild() {
-  try { localStorage.setItem(STORAGE_KEY, srcEl.value); } catch (err) { /* storage unavailable */ }
+  try { localStorage.setItem(STORAGE_KEY, getSrcValue()); } catch (err) { /* storage unavailable */ }
 
-  const { nodes, edges, errors, startId, title, aboutParagraphs } = parseDSL(srcEl.value);
+  const { nodes, edges, errors, startId, title, aboutParagraphs } = parseDSL(getSrcValue());
 
   if (errors.length > 0) {
     parseErrorEl.innerHTML = errors.map(e => escapeHtml(e)).join('<br>');
@@ -1247,7 +1379,11 @@ function rebuild() {
   renderCombinations(nodes, edges, vars, startId);
 
   let statusHTML = `<span><strong>${activeNodes.size}</strong> nodes on active path</span>`;
-  statusHTML += `<span>Estimated cost: <strong>${totalCost}ms</strong></span>`;
+  if (loopLimitHit) {
+    statusHTML += `<span class="deadend-text">Estimated cost: n/a (step limit hit before finishing)</span>`;
+  } else {
+    statusHTML += `<span>Estimated cost: <strong>${totalCost}ms</strong></span>`;
+  }
   if (terminalHit) {
     const n = nodes.find(nn => nn.id === terminalHit);
     const cls = n && n.outcome === 'success' ? 'success-text' : n && n.outcome === 'failure' ? 'failure-text' : '';
@@ -1270,10 +1406,17 @@ function rebuild() {
 }
 
 let debounceTimer;
-srcEl.addEventListener('input', () => {
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(rebuild, 400);
-});
+if (cm) {
+  cm.on('change', () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(rebuild, 400);
+  });
+} else {
+  srcEl.addEventListener('input', () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(rebuild, 400);
+  });
+}
 
 rebuild();
 </script>
